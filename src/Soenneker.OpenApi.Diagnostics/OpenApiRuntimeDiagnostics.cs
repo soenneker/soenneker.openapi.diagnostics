@@ -3,6 +3,7 @@ using Soenneker.OpenApi.Diagnostics.Models;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Kiota.Abstractions.Serialization;
 using Microsoft.Kiota.Serialization.Json;
@@ -120,32 +121,38 @@ public sealed class OpenApiRuntimeDiagnostics : IOpenApiRuntimeDiagnostics
             path.StartsWith("#/components/schemas/", StringComparison.Ordinal) &&
             document["components"]?["schemas"]?[path[21..].Replace("~1", "/").Replace("~0", "~")] is JsonObject target)
             sample = ScalarSample(target, document, seen);
+        HashSet<string>? inherited = null;
         if (schema["allOf"] is JsonArray all)
+        {
             foreach (JsonObject branch in all.OfType<JsonObject>())
+            {
                 foreach ((string name, JsonNode? value) in ScalarSample(branch, document, seen)) sample[name] = value?.DeepClone();
+                if (schema["properties"] is JsonObject { Count: > 0 })
+                    (inherited ??= new HashSet<string>(StringComparer.Ordinal)).UnionWith(Properties(branch, document, new HashSet<string>()));
+            }
+        }
         if (schema["properties"] is JsonObject properties)
             foreach ((string name, JsonNode? field) in properties)
             {
                 // An allOf redeclaration also inherits the base field's constraints (e.g. date-time).
                 // Skip automatic samples for overlaps; dedicated contracts cover those intersections.
-                if (schema["allOf"] is JsonArray parents && parents.OfType<JsonObject>()
-                    .Any(parent => Properties(parent, document, new HashSet<string>()).Contains(name)))
+                if (inherited?.Contains(name) == true)
                 {
                     sample.Remove(name);
                     continue;
                 }
-                if (TryScalar(field, document, new HashSet<string>(), out JsonNode? value)) sample[name] = value;
+                if (TryScalar(field, document, null, out JsonNode? value)) sample[name] = value;
             }
         return sample;
     }
 
-    private static bool TryScalar(JsonNode? node, JsonNode document, HashSet<string> seen, out JsonNode? value)
+    private static bool TryScalar(JsonNode? node, JsonNode document, HashSet<string>? seen, out JsonNode? value)
     {
         value = null;
         if (node is not JsonObject schema) return false;
-        if (schema["readOnly"]?.ToJsonString() == "true") return false;
+        if (schema["readOnly"]?.GetValueKind() == JsonValueKind.True) return false;
         if (schema["$ref"] is JsonValue reference && reference.TryGetValue(out string? path))
-            return seen.Add(path) && path.StartsWith("#/components/schemas/", StringComparison.Ordinal) &&
+            return (seen ??= new HashSet<string>()).Add(path) && path.StartsWith("#/components/schemas/", StringComparison.Ordinal) &&
                 TryScalar(document["components"]?["schemas"]?[path[21..].Replace("~1", "/").Replace("~0", "~")], document, seen, out value);
         if (schema.ContainsKey("oneOf") || schema.ContainsKey("anyOf") || schema.ContainsKey("allOf") || schema.ContainsKey("not")) return false;
         string? kind = schema["type"] is JsonArray types ? types.OfType<JsonValue>().Select(t => t.GetValue<string>()).FirstOrDefault(t => t != "null") : schema["type"]?.GetValue<string>();

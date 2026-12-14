@@ -19,12 +19,15 @@ public sealed class OpenApiGeneratedCodeDiagnostics : IOpenApiGeneratedCodeDiagn
         if (document["paths"] is JsonObject paths)
             foreach ((string route, JsonNode? item) in paths)
                 if (item is JsonObject pathItem)
+                {
+                    string normalized = Route(route);
                     foreach ((string verb, JsonNode? value) in pathItem)
                         if (value is JsonObject operation)
                         {
-                            var key = (Route(route), verb);
+                            var key = (normalized, verb);
                             if (!operations.TryAdd(key, operation)) operations[key] = null;
                         }
+                }
         var failures = new List<string>();
         var streams = new List<string>();
         var unmatchedRoutes = new List<string>();
@@ -35,28 +38,35 @@ public sealed class OpenApiGeneratedCodeDiagnostics : IOpenApiGeneratedCodeDiagn
         {
             cancellationToken.ThrowIfCancellationRequested();
             files++;
-            SyntaxNode root = CSharpSyntaxTree.ParseText(await File.ReadAllTextAsync(path, cancellationToken), options).GetRoot();
-            if (root.DescendantNodes().OfType<EnumDeclarationSyntax>().Any(e => e.ToString().Contains("openapi-json-null-sentinel-value-", StringComparison.Ordinal)))
+            string source = await File.ReadAllTextAsync(path, cancellationToken);
+            SyntaxNode root = CSharpSyntaxTree.ParseText(source, options, cancellationToken: cancellationToken).GetRoot(cancellationToken);
+            if (source.Contains("openapi-json-null-sentinel-value-", StringComparison.Ordinal) &&
+                root.DescendantNodes().OfType<EnumDeclarationSyntax>().Any(e => e.ToString().Contains("openapi-json-null-sentinel-value-", StringComparison.Ordinal)))
                 failures.Add($"OFV003 {Path.GetRelativePath(directory, path)}: nullable enum leaked the OpenAPI JSON null sentinel into its public members.");
             foreach (Diagnostic diagnostic in root.GetDiagnostics().Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error))
                 failures.Add(Path.GetRelativePath(directory, path) + ": " + diagnostic);
-            foreach (ClassDeclarationSyntax model in root.DescendantNodes().OfType<ClassDeclarationSyntax>())
+            foreach (ClassDeclarationSyntax model in root.DescendantNodes(static n => n is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or TypeDeclarationSyntax).OfType<ClassDeclarationSyntax>())
             {
                 string? template = model.Members.OfType<ConstructorDeclarationSyntax>().SelectMany(c => c.Initializer?.ArgumentList.Arguments ?? default)
                     .Select(a => a.Expression).OfType<LiteralExpressionSyntax>().Select(l => l.Token.ValueText)
                     .FirstOrDefault(s => s.StartsWith("{+baseurl}", StringComparison.Ordinal));
+                string? normalized = template == null ? null : Route(template);
                 foreach (MethodDeclarationSyntax method in model.Members.OfType<MethodDeclarationSyntax>())
                 {
-                    if (IsStream(method.ReturnType) && method.Identifier.ValueText.EndsWith("Async"))
+                    string methodName = method.Identifier.ValueText;
+                    bool asyncName = methodName.EndsWith("Async");
+                    bool stream = asyncName && IsStream(method.ReturnType);
+                    if (stream)
                         streams.Add(model.Identifier.ValueText + "." + method.Identifier.ValueText);
-                    string verb = method.Identifier.ValueText.Replace("Async", "", StringComparison.Ordinal).ToLowerInvariant();
-                    if (template == null || verb is not ("get" or "post" or "put" or "patch" or "delete" or "head" or "options")) continue;
-                    JsonObject? operation = operations.GetValueOrDefault((Route(template), verb));
+                    if (normalized == null) continue;
+                    string verb = methodName.Replace("Async", "", StringComparison.Ordinal).ToLowerInvariant();
+                    if (verb is not ("get" or "post" or "put" or "patch" or "delete" or "head" or "options")) continue;
+                    JsonObject? operation = operations.GetValueOrDefault((normalized, verb));
                     if (operation == null) { unmatchedRoutes.Add(model.Identifier.ValueText + "." + method.Identifier.ValueText); continue; }
                     if (ExpectsTypedJson(operation, document))
                     {
                         responseContracts++;
-                        if (IsStream(method.ReturnType) || method.ReturnType.ToString() == "Task")
+                        if (stream || (!asyncName && IsStream(method.ReturnType)) || method.ReturnType.ToString() == "Task")
                             failures.Add($"OFV002 {model.Identifier.ValueText}.{method.Identifier.ValueText} ({template}): JSON success schema lost its return type ({method.ReturnType}).");
                     }
                 }

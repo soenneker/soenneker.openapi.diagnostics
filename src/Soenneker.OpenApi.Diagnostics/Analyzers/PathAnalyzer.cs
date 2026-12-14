@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net.Http;
@@ -10,7 +11,20 @@ namespace Soenneker.OpenApi.Diagnostics.Analyzers;
 
 public class PathAnalyzer : IPathAnalyzer
 {
-    public async Task AnalyzePaths(OpenApiDocument document, List<OpenApiDiagnosticIssue> issues)
+    public Task AnalyzePaths(OpenApiDocument document, List<OpenApiDiagnosticIssue> issues)
+    {
+        try
+        {
+            AnalyzePathsCore(document, issues);
+            return Task.CompletedTask;
+        }
+        catch (Exception exception)
+        {
+            return Task.FromException(exception);
+        }
+    }
+
+    private void AnalyzePathsCore(OpenApiDocument document, List<OpenApiDiagnosticIssue> issues)
     {
         if (document.Paths == null || !document.Paths.Any())
         {
@@ -27,14 +41,14 @@ public class PathAnalyzer : IPathAnalyzer
 
         foreach (KeyValuePair<string, IOpenApiPathItem> path in document.Paths)
         {
-            await AnalyzePath(path.Key, path.Value, issues);
+            AnalyzePath(path.Key, path.Value, issues);
         }
     }
 
     /// <summary>
     /// Analyzes a specific path and its operations
     /// </summary>
-    private async Task AnalyzePath(string path, IOpenApiPathItem pathItem, List<OpenApiDiagnosticIssue> issues)
+    private void AnalyzePath(string path, IOpenApiPathItem pathItem, List<OpenApiDiagnosticIssue> issues)
     {
         // Check path format
         if (!IsValidPathFormat(path))
@@ -52,12 +66,7 @@ public class PathAnalyzer : IPathAnalyzer
         }
 
         // Check for duplicate parameters
-        var parameters = pathItem.Parameters?.ToList() ?? new List<IOpenApiParameter>();
-        var duplicateParams = parameters.GroupBy(p => p.Name)
-            .Where(g => g.Count() > 1)
-            .Select(g => g.Key);
-
-        foreach (var paramName in duplicateParams)
+        foreach (string? paramName in DuplicateNames(pathItem.Parameters))
         {
             issues.Add(new OpenApiDiagnosticIssue
             {
@@ -88,14 +97,14 @@ public class PathAnalyzer : IPathAnalyzer
 
         foreach (KeyValuePair<HttpMethod, OpenApiOperation> operation in pathItem.Operations ?? [])
         {
-            await AnalyzeOperation(path, operation.Key, operation.Value, issues);
+            AnalyzeOperation(path, operation.Key, operation.Value, issues);
         }
     }
 
     /// <summary>
     /// Analyzes a specific operation
     /// </summary>
-    private async Task AnalyzeOperation(string path, HttpMethod httpMethod, OpenApiOperation operation, List<OpenApiDiagnosticIssue> issues)
+    private void AnalyzeOperation(string path, HttpMethod httpMethod, OpenApiOperation operation, List<OpenApiDiagnosticIssue> issues)
     {
         string methodString = httpMethod.ToString().ToLowerInvariant();
         // Check operation ID
@@ -127,12 +136,7 @@ public class PathAnalyzer : IPathAnalyzer
         }
 
         // Check for duplicate parameters
-        var parameters = operation.Parameters?.ToList() ?? new List<IOpenApiParameter>();
-        var duplicateParams = parameters.GroupBy(p => p.Name)
-            .Where(g => g.Count() > 1)
-            .Select(g => g.Key);
-
-        foreach (var paramName in duplicateParams)
+        foreach (string? paramName in DuplicateNames(operation.Parameters))
         {
             issues.Add(new OpenApiDiagnosticIssue
             {
@@ -144,13 +148,6 @@ public class PathAnalyzer : IPathAnalyzer
                 ComponentName = path,
                 ComponentType = "operation"
             });
-        }
-
-        // Check for required parameters
-        foreach (var parameter in parameters)
-        {
-            // Remove .Nullable usage, as IOpenApiSchema does not have Nullable
-            // If you need to check for nullability, use the Type property and check for JsonSchemaType.Null
         }
 
         // Check responses
@@ -182,29 +179,33 @@ public class PathAnalyzer : IPathAnalyzer
         }
     }
 
-    private bool IsValidPathFormat(string path)
+    private static IEnumerable<string?> DuplicateNames(IList<IOpenApiParameter>? parameters)
     {
-        if (string.IsNullOrEmpty(path)) return false;
-        if (!path.StartsWith("/")) return false;
-
-        string[] segments = path.Split('/');
-        foreach (string segment in segments)
+        if (parameters is not { Count: > 1 }) return [];
+        var counts = new Dictionary<ValueTuple<string?>, int>(parameters.Count);
+        foreach (IOpenApiParameter parameter in parameters)
         {
-            if (string.IsNullOrEmpty(segment)) continue;
-
-            // Check for valid path parameter format
-            if (segment.StartsWith("{") && segment.EndsWith("}"))
-            {
-                string paramName = segment.Substring(1, segment.Length - 2);
-                if (string.IsNullOrEmpty(paramName)) return false;
-                if (paramName.Contains('/')) return false;
-            }
-            else if (segment.Contains('{') || segment.Contains('}'))
-            {
-                return false;
-            }
+            var key = ValueTuple.Create(parameter.Name);
+            counts[key] = counts.GetValueOrDefault(key) + 1;
         }
+        if (counts.Count == parameters.Count) return [];
+        return counts.Where(static pair => pair.Value > 1).Select(static pair => pair.Key.Item1);
+    }
 
+    private static bool IsValidPathFormat(string path)
+    {
+        if (string.IsNullOrEmpty(path) || path[0] != '/') return false;
+        ReadOnlySpan<char> value = path;
+        foreach (Range range in value.Split('/'))
+        {
+            ReadOnlySpan<char> segment = value[range];
+            if (segment.IsEmpty) continue;
+            if (segment[0] == '{' && segment[^1] == '}')
+            {
+                if (segment.Length == 2) return false;
+            }
+            else if (segment.IndexOfAny('{', '}') >= 0) return false;
+        }
         return true;
     }
 

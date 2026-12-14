@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -9,7 +10,20 @@ namespace Soenneker.OpenApi.Diagnostics.Analyzers;
 
 public class EnumAnalyzer : IEnumAnalyzer
 {
-    public async Task AnalyzeEnums(OpenApiDocument document, List<OpenApiDiagnosticIssue> issues)
+    public Task AnalyzeEnums(OpenApiDocument document, List<OpenApiDiagnosticIssue> issues)
+    {
+        try
+        {
+            AnalyzeEnumsCore(document, issues);
+            return Task.CompletedTask;
+        }
+        catch (Exception exception)
+        {
+            return Task.FromException(exception);
+        }
+    }
+
+    private void AnalyzeEnumsCore(OpenApiDocument document, List<OpenApiDiagnosticIssue> issues)
     {
         if (document.Components?.Schemas == null)
             return;
@@ -17,14 +31,14 @@ public class EnumAnalyzer : IEnumAnalyzer
         var visited = new HashSet<string>();
         foreach (var schema in document.Components.Schemas)
         {
-            await AnalyzeSchemaEnums(schema.Key, schema.Value, issues, visited);
+            AnalyzeSchemaEnums(schema.Key, schema.Value, issues, visited);
         }
     }
 
     /// <summary>
     /// Analyzes enums in a specific schema and its nested schemas
     /// </summary>
-    private async Task AnalyzeSchemaEnums(string schemaName, IOpenApiSchema schema, List<OpenApiDiagnosticIssue> issues, HashSet<string> visited, string path = "")
+    private void AnalyzeSchemaEnums(string schemaName, IOpenApiSchema schema, List<OpenApiDiagnosticIssue> issues, HashSet<string> visited, string path = "")
     {
         if (schema == null) return;
 
@@ -132,14 +146,14 @@ public class EnumAnalyzer : IEnumAnalyzer
         {
             foreach (var property in schema.Properties)
             {
-                await AnalyzeSchemaEnums(property.Key, property.Value, issues, visited, currentPath);
+                AnalyzeSchemaEnums(property.Key, property.Value, issues, visited, currentPath);
             }
         }
 
         // Check items for array types
         if (schema.Items != null)
         {
-            await AnalyzeSchemaEnums("items", schema.Items, issues, visited, currentPath);
+            AnalyzeSchemaEnums("items", schema.Items, issues, visited, currentPath);
         }
 
         // Check allOf
@@ -147,7 +161,7 @@ public class EnumAnalyzer : IEnumAnalyzer
         {
             for (int i = 0; i < schema.AllOf.Count; i++)
             {
-                await AnalyzeSchemaEnums($"allOf[{i}]", schema.AllOf[i], issues, visited, currentPath);
+                AnalyzeSchemaEnums($"allOf[{i}]", schema.AllOf[i], issues, visited, currentPath);
             }
         }
 
@@ -156,7 +170,7 @@ public class EnumAnalyzer : IEnumAnalyzer
         {
             for (int i = 0; i < schema.OneOf.Count; i++)
             {
-                await AnalyzeSchemaEnums($"oneOf[{i}]", schema.OneOf[i], issues, visited, currentPath);
+                AnalyzeSchemaEnums($"oneOf[{i}]", schema.OneOf[i], issues, visited, currentPath);
             }
         }
 
@@ -165,7 +179,7 @@ public class EnumAnalyzer : IEnumAnalyzer
         {
             for (int i = 0; i < schema.AnyOf.Count; i++)
             {
-                await AnalyzeSchemaEnums($"anyOf[{i}]", schema.AnyOf[i], issues, visited, currentPath);
+                AnalyzeSchemaEnums($"anyOf[{i}]", schema.AnyOf[i], issues, visited, currentPath);
             }
         }
     }

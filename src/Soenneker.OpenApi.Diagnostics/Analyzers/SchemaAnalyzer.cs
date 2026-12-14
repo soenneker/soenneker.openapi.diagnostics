@@ -29,14 +29,14 @@ public class SchemaAnalyzer : ISchemaAnalyzer
         // Then analyze other schema aspects
         foreach (KeyValuePair<string, IOpenApiSchema> schema in document.Components.Schemas)
         {
-            await AnalyzeSchema(schema.Key, schema.Value, issues, visited);
+            AnalyzeSchema(schema.Key, schema.Value, issues, visited);
         }
     }
 
     /// <summary>
     /// Analyzes a specific schema and its nested schemas
     /// </summary>
-    private async Task AnalyzeSchema(string schemaName, IOpenApiSchema schema, List<OpenApiDiagnosticIssue> issues, HashSet<string> visited, string path = "")
+    private void AnalyzeSchema(string schemaName, IOpenApiSchema schema, List<OpenApiDiagnosticIssue> issues, HashSet<string> visited, string path = "")
     {
         if (schema == null) return;
 
@@ -356,14 +356,14 @@ public class SchemaAnalyzer : ISchemaAnalyzer
         {
             foreach (KeyValuePair<string, IOpenApiSchema> property in schema.Properties)
             {
-                await AnalyzeSchema(property.Key, property.Value, issues, visited, currentPath);
+                AnalyzeSchema(property.Key, property.Value, issues, visited, currentPath);
             }
         }
 
         // Analyze array items
         if (schema.Items != null)
         {
-            await AnalyzeSchema("items", schema.Items, issues, visited, currentPath);
+            AnalyzeSchema("items", schema.Items, issues, visited, currentPath);
         }
 
         // Analyze allOf
@@ -371,7 +371,7 @@ public class SchemaAnalyzer : ISchemaAnalyzer
         {
             for (int i = 0; i < schema.AllOf.Count; i++)
             {
-                await AnalyzeSchema($"allOf[{i}]", schema.AllOf[i], issues, visited, currentPath);
+                AnalyzeSchema($"allOf[{i}]", schema.AllOf[i], issues, visited, currentPath);
             }
         }
 
@@ -380,7 +380,7 @@ public class SchemaAnalyzer : ISchemaAnalyzer
         {
             for (int i = 0; i < schema.OneOf.Count; i++)
             {
-                await AnalyzeSchema($"oneOf[{i}]", schema.OneOf[i], issues, visited, currentPath);
+                AnalyzeSchema($"oneOf[{i}]", schema.OneOf[i], issues, visited, currentPath);
             }
         }
 
@@ -389,7 +389,7 @@ public class SchemaAnalyzer : ISchemaAnalyzer
         {
             for (int i = 0; i < schema.AnyOf.Count; i++)
             {
-                await AnalyzeSchema($"anyOf[{i}]", schema.AnyOf[i], issues, visited, currentPath);
+                AnalyzeSchema($"anyOf[{i}]", schema.AnyOf[i], issues, visited, currentPath);
             }
         }
     }

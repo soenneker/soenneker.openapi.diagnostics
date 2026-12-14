@@ -202,6 +202,8 @@ public sealed class OpenApiDiagnostics : IOpenApiDiagnostics
 
     private void AnalyzePathsAndOperations(AnalysisContext context)
     {
+        var pathPlaceholders = new HashSet<string>(StringComparer.Ordinal);
+        var definedPathParams = new HashSet<string>(StringComparer.Ordinal);
         foreach (KeyValuePair<string, IOpenApiPathItem> path in context.Document.Paths)
         {
             string pathKey = path.Key;
@@ -212,11 +214,12 @@ public sealed class OpenApiDiagnostics : IOpenApiDiagnostics
                 context.AddIssue(DiagnosticSeverity.Error, DiagnosticCategory.Path, "INVALID_PATH_START", "Path must start with a '/' character.",
                     pathLocation);
 
-            HashSet<string> pathPlaceholders = PathParameterRegex.Matches(pathKey).Cast<Match>().Select(m => m.Groups[1].Value).ToHashSet();
+            pathPlaceholders.Clear();
+            foreach (ValueMatch match in PathParameterRegex.EnumerateMatches(pathKey))
+                pathPlaceholders.Add(pathKey.Substring(match.Index + 1, match.Length - 2));
 
-            IEnumerable<IOpenApiParameter> pathParameters = pathItem.Parameters ?? [];
-
-            foreach (KeyValuePair<HttpMethod, OpenApiOperation> operation in pathItem.Operations ?? [])
+            if (pathItem.Operations == null) continue;
+            foreach (KeyValuePair<HttpMethod, OpenApiOperation> operation in pathItem.Operations)
             {
                 OpenApiOperation op = operation.Value;
                 string opType = operation.Key.ToString().ToLowerInvariant();
@@ -225,32 +228,37 @@ public sealed class OpenApiDiagnostics : IOpenApiDiagnostics
                 AnalyzeOperation(context, op, opType, pathKey, opLocation);
 
                 // Validate path parameters are correctly defined for the operation
-                var allParams = new Dictionary<(string? Name, ParameterLocation? In), IOpenApiParameter>();
+                definedPathParams.Clear();
+                AddPathNames(op.Parameters, definedPathParams);
+                AddPathNames(pathItem.Parameters, definedPathParams);
 
-                foreach (IOpenApiParameter operationParameter in op.Parameters ?? [])
-                    allParams.TryAdd((operationParameter.Name, operationParameter.In), operationParameter);
-
-                foreach (IOpenApiParameter pathParam in pathParameters)
+                foreach (string missing in pathPlaceholders)
                 {
-                    allParams.TryAdd((pathParam.Name, pathParam.In), pathParam);
-                }
-
-                HashSet<string> definedPathParams = allParams.Values.Where(p => p.In == ParameterLocation.Path && !string.IsNullOrWhiteSpace(p.Name))
-                                                                  .Select(p => p.Name!)
-                                                                  .ToHashSet(StringComparer.Ordinal);
-
-                IEnumerable<string> missingParams = pathPlaceholders.Except(definedPathParams);
-                foreach (string missing in missingParams)
+                    if (definedPathParams.Contains(missing)) continue;
                     context.AddIssue(DiagnosticSeverity.Error, DiagnosticCategory.Path, "MISSING_PATH_PARAMETER",
                         $"Path '{pathKey}' specifies placeholder '{{{missing}}}' but it is not defined as a path parameter for the operation.", opLocation,
                         componentName: op.OperationId);
+                }
 
-                IEnumerable<string> extraParams = definedPathParams.Except(pathPlaceholders);
-                foreach (string extra in extraParams)
+                foreach (string extra in definedPathParams)
+                {
+                    if (pathPlaceholders.Contains(extra)) continue;
                     context.AddIssue(DiagnosticSeverity.Error, DiagnosticCategory.Path, "UNDEFINED_PATH_PARAMETER",
                         $"Operation defines path parameter '{extra}' but it is not present as a placeholder in the path '{pathKey}'.",
                         $"{opLocation}.parameters", componentName: op.OperationId);
+                }
             }
+        }
+    }
+
+    private static void AddPathNames(IList<IOpenApiParameter>? parameters, HashSet<string> names)
+    {
+        if (parameters == null) return;
+        for (int i = 0; i < parameters.Count; i++)
+        {
+            IOpenApiParameter parameter = parameters[i];
+            if (parameter.In == ParameterLocation.Path && !string.IsNullOrWhiteSpace(parameter.Name))
+                names.Add(parameter.Name);
         }
     }
 
@@ -287,7 +295,7 @@ public sealed class OpenApiDiagnostics : IOpenApiDiagnostics
 
     private void AnalyzeParameters(AnalysisContext context, IList<IOpenApiParameter>? parameters, string? operationId, string location)
     {
-        if (parameters == null) return;
+        if (parameters is not { Count: > 0 }) return;
 
         var seenParams = new HashSet<(string Name, ParameterLocation In)>();
         foreach (IOpenApiParameter parameter in parameters)
