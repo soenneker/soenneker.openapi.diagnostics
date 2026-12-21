@@ -1,4 +1,6 @@
 using System.Collections.Generic;
+using Microsoft.OpenApi;
+using Soenneker.OpenApi.Diagnostics.Analyzers;
 using AwesomeAssertions;
 using Soenneker.Tests.HostedUnit;
 using System.Linq;
@@ -17,6 +19,26 @@ public sealed class OpenApiDiagnosticsTests : HostedUnitTest
     public OpenApiDiagnosticsTests(Host host) : base(host)
     {
         _util = Resolve<IOpenApiDiagnostics>(true);
+    }
+
+    [Test]
+    public async Task Enum_diagnostics_keep_nested_and_sibling_paths()
+    {
+        const string json = """
+            {"openapi":"3.0.3","info":{"title":"test","version":"1"},"paths":{},"components":{"schemas":{
+                "Item":{"type":"object","properties":{
+                    "tags":{"type":"array","items":{"type":"string","enum":["only"]}},
+                    "enabled":{"type":"boolean","enum":[true,false]}
+                }},
+                "Status":{"type":"string","enum":["active"]}
+            }}}
+            """;
+        var issues = new List<OpenApiDiagnosticIssue>();
+        await new EnumAnalyzer().AnalyzeEnums(OpenApiDocument.Parse(json).Document!, issues);
+        issues.Select(issue => issue.Location).Should().Equal(
+            "components.schemas.Item.tags.items.enum",
+            "components.schemas.Item.enabled.enum",
+            "components.schemas.Status.enum");
     }
 
     [Test]

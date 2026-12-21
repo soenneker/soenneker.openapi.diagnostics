@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
+using System.Text;
+using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Microsoft.OpenApi;
 using Soenneker.OpenApi.Diagnostics.Analyzers.Abstract;
@@ -29,21 +30,20 @@ public class EnumAnalyzer : IEnumAnalyzer
             return;
 
         var visited = new HashSet<string>();
+        var path = new StringBuilder();
         foreach (var schema in document.Components.Schemas)
         {
-            AnalyzeSchemaEnums(schema.Key, schema.Value, issues, visited);
+            AnalyzeSchemaEnums(schema.Key, schema.Value, issues, visited, path);
         }
     }
 
     /// <summary>
     /// Analyzes enums in a specific schema and its nested schemas
     /// </summary>
-    private void AnalyzeSchemaEnums(string schemaName, IOpenApiSchema schema, List<OpenApiDiagnosticIssue> issues, HashSet<string> visited, string path = "")
+    private void AnalyzeSchemaEnums(string schemaName, IOpenApiSchema schema, List<OpenApiDiagnosticIssue> issues, HashSet<string> visited, StringBuilder path)
     {
         if (schema == null) return;
 
-        string currentPath = string.IsNullOrEmpty(path) ? schemaName : $"{path}.{schemaName}";
-        
         // Prevent infinite recursion by tracking visited schemas
         if (schema is OpenApiSchemaReference refSchema)
         {
@@ -57,12 +57,40 @@ public class EnumAnalyzer : IEnumAnalyzer
             }
         }
 
+        int parentLength = path.Length;
+        if (parentLength != 0)
+            path.Append('.');
+        path.Append(schemaName);
+
         // Check enum values
-        if (schema.Enum != null && schema.Enum.Any())
+        if (schema.Enum is { Count: > 0 } values)
         {
-            // Check for empty enum arrays
-            if (schema.Enum.Any(e => e is IList<object> list && list.Count == 0))
+            bool hasArray = false;
+            bool hasEmptyArray = false;
+            bool allBoolean = true;
+            string firstType = values[0]?.GetType().Name ?? "null";
+            List<string>? types = null;
+            for (int i = 0; i < values.Count; i++)
             {
+                JsonNode? item = values[i];
+                if (item is IList<object> list)
+                {
+                    hasArray = true;
+                    hasEmptyArray |= list.Count == 0;
+                }
+
+                if (allBoolean && item is JsonValue scalar && !scalar.TryGetValue(out bool _))
+                    allBoolean = false;
+
+                string type = item?.GetType().Name ?? "null";
+                if (type != firstType && !(types ??= [firstType]).Contains(type))
+                    types.Add(type);
+            }
+
+            string? currentPath = null;
+            if (hasEmptyArray)
+            {
+                currentPath ??= path.ToString();
                 issues.Add(new OpenApiDiagnosticIssue
                 {
                     Severity = DiagnosticSeverity.Error,
@@ -76,11 +104,12 @@ public class EnumAnalyzer : IEnumAnalyzer
             }
 
             // Check for single-value enums
-            if (schema.Enum.Count == 1)
+            if (values.Count == 1)
             {
-                var value = schema.Enum.First();
+                JsonNode? value = values[0];
                 string? valueType = value?.GetType().Name ?? "null";
                 
+                currentPath ??= path.ToString();
                 issues.Add(new OpenApiDiagnosticIssue
                 {
                     Severity = DiagnosticSeverity.Warning,
@@ -94,9 +123,9 @@ public class EnumAnalyzer : IEnumAnalyzer
             }
 
             // Check for boolean enums
-            if (schema.Enum.OfType<System.Text.Json.Nodes.JsonValue>()
-                           .All(value => value.TryGetValue(out bool _)))
+            if (allBoolean)
             {
+                currentPath ??= path.ToString();
                 issues.Add(new OpenApiDiagnosticIssue
                 {
                     Severity = DiagnosticSeverity.Warning,
@@ -110,8 +139,9 @@ public class EnumAnalyzer : IEnumAnalyzer
             }
 
             // Check for nested arrays in enums
-            if (schema.Enum.Any(e => e is IList<object>))
+            if (hasArray)
             {
+                currentPath ??= path.ToString();
                 issues.Add(new OpenApiDiagnosticIssue
                 {
                     Severity = DiagnosticSeverity.Error,
@@ -125,9 +155,9 @@ public class EnumAnalyzer : IEnumAnalyzer
             }
 
             // Check for mixed types in enums
-            var types = schema.Enum.Select(e => e?.GetType().Name ?? "null").Distinct().ToList();
-            if (types.Count > 1)
+            if (types is not null)
             {
+                currentPath ??= path.ToString();
                 issues.Add(new OpenApiDiagnosticIssue
                 {
                     Severity = DiagnosticSeverity.Error,
@@ -146,14 +176,14 @@ public class EnumAnalyzer : IEnumAnalyzer
         {
             foreach (var property in schema.Properties)
             {
-                AnalyzeSchemaEnums(property.Key, property.Value, issues, visited, currentPath);
+                AnalyzeSchemaEnums(property.Key, property.Value, issues, visited, path);
             }
         }
 
         // Check items for array types
         if (schema.Items != null)
         {
-            AnalyzeSchemaEnums("items", schema.Items, issues, visited, currentPath);
+            AnalyzeSchemaEnums("items", schema.Items, issues, visited, path);
         }
 
         // Check allOf
@@ -161,7 +191,7 @@ public class EnumAnalyzer : IEnumAnalyzer
         {
             for (int i = 0; i < schema.AllOf.Count; i++)
             {
-                AnalyzeSchemaEnums($"allOf[{i}]", schema.AllOf[i], issues, visited, currentPath);
+                AnalyzeSchemaEnums($"allOf[{i}]", schema.AllOf[i], issues, visited, path);
             }
         }
 
@@ -170,7 +200,7 @@ public class EnumAnalyzer : IEnumAnalyzer
         {
             for (int i = 0; i < schema.OneOf.Count; i++)
             {
-                AnalyzeSchemaEnums($"oneOf[{i}]", schema.OneOf[i], issues, visited, currentPath);
+                AnalyzeSchemaEnums($"oneOf[{i}]", schema.OneOf[i], issues, visited, path);
             }
         }
 
@@ -179,8 +209,10 @@ public class EnumAnalyzer : IEnumAnalyzer
         {
             for (int i = 0; i < schema.AnyOf.Count; i++)
             {
-                AnalyzeSchemaEnums($"anyOf[{i}]", schema.AnyOf[i], issues, visited, currentPath);
+                AnalyzeSchemaEnums($"anyOf[{i}]", schema.AnyOf[i], issues, visited, path);
             }
         }
+
+        path.Length = parentLength;
     }
 }
