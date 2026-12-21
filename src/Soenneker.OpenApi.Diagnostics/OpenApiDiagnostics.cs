@@ -44,7 +44,6 @@ public sealed class OpenApiDiagnostics : IOpenApiDiagnostics
 
     public async ValueTask<List<OpenApiDiagnosticIssue>> Analyze(string openApiJson)
     {
-        var issues = new List<OpenApiDiagnosticIssue>();
         try
         {
             using MemoryStream stream = await _memoryStreamUtil.Get(openApiJson).NoSync();
@@ -52,6 +51,7 @@ public sealed class OpenApiDiagnostics : IOpenApiDiagnostics
         }
         catch (Exception ex)
         {
+            var issues = new List<OpenApiDiagnosticIssue>(1);
             issues.Add(new OpenApiDiagnosticIssue
             {
                 Severity = DiagnosticSeverity.Error,
@@ -73,7 +73,6 @@ public sealed class OpenApiDiagnostics : IOpenApiDiagnostics
     public async Task<List<OpenApiDiagnosticIssue>> Analyze(Stream openApiStream)
     {
         var (document, diagnostic) = await OpenApiDocument.LoadAsync(openApiStream);
-        var issues = new List<OpenApiDiagnosticIssue>();
         if (diagnostic?.Errors is {Count: > 0})
         {
             return diagnostic.Errors.Select(error => new OpenApiDiagnosticIssue
@@ -89,6 +88,7 @@ public sealed class OpenApiDiagnostics : IOpenApiDiagnostics
 
         if (document == null)
         {
+            var issues = new List<OpenApiDiagnosticIssue>(1);
             issues.Add(new OpenApiDiagnosticIssue
             {
                 Severity = DiagnosticSeverity.Error,
@@ -222,7 +222,12 @@ public sealed class OpenApiDiagnostics : IOpenApiDiagnostics
             foreach (KeyValuePair<HttpMethod, OpenApiOperation> operation in pathItem.Operations)
             {
                 OpenApiOperation op = operation.Value;
-                string opType = operation.Key.ToString().ToLowerInvariant();
+                string opType = operation.Key.Method switch
+                {
+                    "GET" => "get", "POST" => "post", "PUT" => "put", "PATCH" => "patch",
+                    "DELETE" => "delete", "HEAD" => "head", "OPTIONS" => "options", "TRACE" => "trace",
+                    string method => method.ToLowerInvariant()
+                };
                 string opLocation = $"{pathLocation}.{opType}";
 
                 AnalyzeOperation(context, op, opType, pathKey, opLocation);
@@ -297,7 +302,8 @@ public sealed class OpenApiDiagnostics : IOpenApiDiagnostics
     {
         if (parameters is not { Count: > 0 }) return;
 
-        var seenParams = new HashSet<(string Name, ParameterLocation In)>();
+        var seenParams = context.SeenParameters;
+        seenParams.Clear();
         foreach (IOpenApiParameter parameter in parameters)
         {
             if (parameter is OpenApiParameterReference) continue; // Assume referenced parameters are valid.
@@ -309,7 +315,7 @@ public sealed class OpenApiDiagnostics : IOpenApiDiagnostics
                 continue;
             }
 
-            if (!seenParams.Add((parameter.Name, parameter.In.GetValueOrDefault())))
+            if (parameters.Count > 1 && !seenParams.Add((parameter.Name, parameter.In.GetValueOrDefault())))
             {
                 context.AddIssue(DiagnosticSeverity.Error, DiagnosticCategory.Parameter, "DUPLICATE_PARAMETER",
                     $"Duplicate parameter found with name '{parameter.Name}' and location '{parameter.In}'.", location, operationId);
@@ -339,7 +345,12 @@ public sealed class OpenApiDiagnostics : IOpenApiDiagnostics
             return;
         }
 
-        int successCodes = responses.Keys.Count(k => k.StartsWith("2"));
+        int successCodes = 0;
+        foreach (string status in responses.Keys)
+        {
+            if (status.StartsWith("2") && ++successCodes == 2)
+                break;
+        }
         if (successCodes == 0)
             context.AddIssue(DiagnosticSeverity.Warning, DiagnosticCategory.Response, "NO_SUCCESS_RESPONSE",
                 "Operation does not define any 2xx success responses.", opLocation, operationId);
@@ -434,40 +445,32 @@ public sealed class OpenApiDiagnostics : IOpenApiDiagnostics
     {
         if (schema == null) return;
 
-        var dependencies = new HashSet<string>();
-
-        // Check properties
+        HashSet<string>? dependencies = null;
         if (schema.Properties != null)
         {
-            foreach (var prop in schema.Properties.Values)
-            {
-                if (prop is OpenApiSchemaReference {Id: not null} propRef)
-                {
-                    dependencies.Add(propRef.Id);
-                }
-            }
+            foreach (var property in schema.Properties.Values)
+                AddReference(property);
         }
 
-        // Check array items
-        if (schema.Items is OpenApiSchemaReference {Id: not null} itemsRef)
+        AddReference(schema.Items);
+        AddComposition(schema.AllOf);
+        AddComposition(schema.AnyOf);
+        AddComposition(schema.OneOf);
+        if (dependencies != null)
+            context.SchemaDependencies[schemaName] = dependencies;
+
+        void AddReference(IOpenApiSchema? candidate)
         {
-            dependencies.Add(itemsRef.Id);
+            if (candidate is OpenApiSchemaReference { Id: { } id })
+                (dependencies ??= new(StringComparer.Ordinal)).Add(id);
         }
 
-        // Check composition schemas (allOf, anyOf, oneOf)
-        var compositionSchemas = (schema.AllOf ?? Enumerable.Empty<IOpenApiSchema>())
-            .Concat(schema.AnyOf ?? Enumerable.Empty<IOpenApiSchema>())
-            .Concat(schema.OneOf ?? Enumerable.Empty<IOpenApiSchema>());
-
-        foreach (var compSchema in compositionSchemas)
+        void AddComposition(IEnumerable<IOpenApiSchema>? schemas)
         {
-            if (compSchema is OpenApiSchemaReference {Id: not null} compRef)
-            {
-                dependencies.Add(compRef.Id);
-            }
+            if (schemas == null) return;
+            foreach (IOpenApiSchema item in schemas)
+                AddReference(item);
         }
-
-        context.SchemaDependencies[schemaName] = dependencies;
 
         // --- KIOTA-SPECIFIC AND CRITICAL CHECKS ---
         if (schema.Type == JsonSchemaType.Object && (schema.Properties == null || !schema.Properties.Any()) && schema.AdditionalProperties != null)
@@ -524,35 +527,38 @@ public sealed class OpenApiDiagnostics : IOpenApiDiagnostics
 
     private void AnalyzeCircularDependencies(AnalysisContext context)
     {
+        if (context.SchemaDependencies.Count == 0) return;
+        var positions = new Dictionary<string, int>(StringComparer.Ordinal);
         var acyclicNodes = new HashSet<string>(StringComparer.Ordinal);
         var path = new List<string>();
         foreach (string node in context.SchemaDependencies.Keys)
-            FindCycles(node, path, context, acyclicNodes);
+            FindCycles(node, path, context, acyclicNodes, positions);
     }
 
-    private bool FindCycles(string currentNode, List<string> path, AnalysisContext context, HashSet<string> acyclicNodes)
+    private bool FindCycles(string currentNode, List<string> path, AnalysisContext context, HashSet<string> acyclicNodes,
+        Dictionary<string, int> positions)
     {
         if (acyclicNodes.Contains(currentNode))
             return false;
 
         bool reachesCycle = false;
+        positions.Add(currentNode, path.Count);
         path.Add(currentNode);
 
         if (context.SchemaDependencies.TryGetValue(currentNode, out HashSet<string>? dependencies))
         {
             foreach (string dependency in dependencies)
             {
-                int cycleStartIndex = path.IndexOf(dependency);
-                if (cycleStartIndex != -1)
+                if (positions.TryGetValue(dependency, out int cycleStartIndex))
                 {
                     reachesCycle = true;
                     List<string> cycle = path.GetRange(cycleStartIndex, path.Count - cycleStartIndex);
-                    cycle.Add(dependency); // Close the loop
 
                     // Create a canonical key for the cycle to report it only once
-                    string canonicalKey = string.Join("->", cycle.Distinct().OrderBy(n => n));
+                    string canonicalKey = string.Join("->", cycle.Order());
                     if (context.ReportedCycles.Add(canonicalKey))
                     {
+                        cycle.Add(dependency);
                         string cyclePath = string.Join(" -> ", cycle);
                         context.AddIssue(DiagnosticSeverity.Error, DiagnosticCategory.Schema, "CIRCULAR_DEPENDENCY",
                             $"Circular dependency detected: {cyclePath}. This can cause stack overflows or un-generatable code.",
@@ -561,12 +567,13 @@ public sealed class OpenApiDiagnostics : IOpenApiDiagnostics
                 }
                 else
                 {
-                    reachesCycle |= FindCycles(dependency, path, context, acyclicNodes);
+                    reachesCycle |= FindCycles(dependency, path, context, acyclicNodes, positions);
                 }
             }
         }
 
         path.RemoveAt(path.Count - 1);
+        positions.Remove(currentNode);
         if (!reachesCycle)
             acyclicNodes.Add(currentNode);
         return reachesCycle;

@@ -14,6 +14,7 @@ internal class AnalysisContext
     public List<OpenApiDiagnosticIssue> Issues { get; } = new();
     public HashSet<string> OperationIds { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, HashSet<string>> SchemaDependencies { get; } = new();
+    public HashSet<(string Name, ParameterLocation In)> SeenParameters { get; } = new();
     public HashSet<string> ReportedCycles { get; } = new();
 
     public AnalysisContext(OpenApiDocument document)
