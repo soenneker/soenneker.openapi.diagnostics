@@ -1,3 +1,4 @@
+using System;
 using Soenneker.OpenApi.Diagnostics.Abstract;
 using Soenneker.OpenApi.Diagnostics.Models;
 using System.Text.Json;
@@ -123,7 +124,7 @@ public sealed class OpenApiGeneratedCodeDiagnostics : IOpenApiGeneratedCodeDiagn
             {
                 string id = reference.GetValue<string>();
                 if (!id.StartsWith("#/components/responses/") || !seen.Add(id)) return false;
-                response = document["components"]?["responses"]?[id[23..].Replace("~1", "/").Replace("~0", "~")];
+                response = document["components"]?["responses"]?[JsonPointerToken.Decode(id.AsSpan(23))];
             }
             if (response?["content"] is not JsonObject { Count: > 0 } content) continue;
             bool json = content.Any(p =>
@@ -146,7 +147,7 @@ public sealed class OpenApiGeneratedCodeDiagnostics : IOpenApiGeneratedCodeDiagn
         {
             string id = reference.GetValue<string>();
             if (!id.StartsWith("#/components/schemas/") || !seen.Add(id)) return null;
-            node = schemas[id[21..].Replace("~1", "/").Replace("~0", "~")];
+            node = schemas[JsonPointerToken.Decode(id.AsSpan(21))];
         }
         return node as JsonObject;
     }

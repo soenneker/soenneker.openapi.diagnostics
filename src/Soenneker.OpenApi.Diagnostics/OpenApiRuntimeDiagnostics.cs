@@ -1,3 +1,4 @@
+using System;
 using Soenneker.OpenApi.Diagnostics.Abstract;
 using Soenneker.OpenApi.Diagnostics.Models;
 using System.Diagnostics.CodeAnalysis;
@@ -63,7 +64,7 @@ public sealed class OpenApiRuntimeDiagnostics : IOpenApiRuntimeDiagnostics
                     string tag = discriminator["propertyName"]!.GetValue<string>();
                     foreach ((string label, JsonNode? reference) in mappings)
                     {
-                        string targetName = reference!.GetValue<string>()[21..].Replace("~1", "/").Replace("~0", "~");
+                        string targetName = JsonPointerToken.Decode(reference!.GetValue<string>().AsSpan(21));
                         JsonObject target = document["components"]!["schemas"]![targetName]!.AsObject();
                         JsonObject payload = ScalarSample(target, document, new HashSet<string>());
                         payload[tag] = label;
@@ -119,7 +120,7 @@ public sealed class OpenApiRuntimeDiagnostics : IOpenApiRuntimeDiagnostics
         var sample = new JsonObject();
         if (schema["$ref"] is JsonValue reference && reference.TryGetValue(out string? path) && seen.Add(path) &&
             path.StartsWith("#/components/schemas/", StringComparison.Ordinal) &&
-            document["components"]?["schemas"]?[path[21..].Replace("~1", "/").Replace("~0", "~")] is JsonObject target)
+            document["components"]?["schemas"]?[JsonPointerToken.Decode(path.AsSpan(21))] is JsonObject target)
             sample = ScalarSample(target, document, seen);
         HashSet<string>? inherited = null;
         if (schema["allOf"] is JsonArray all)
@@ -153,7 +154,7 @@ public sealed class OpenApiRuntimeDiagnostics : IOpenApiRuntimeDiagnostics
         if (schema["readOnly"]?.GetValueKind() == JsonValueKind.True) return false;
         if (schema["$ref"] is JsonValue reference && reference.TryGetValue(out string? path))
             return (seen ??= new HashSet<string>()).Add(path) && path.StartsWith("#/components/schemas/", StringComparison.Ordinal) &&
-                TryScalar(document["components"]?["schemas"]?[path[21..].Replace("~1", "/").Replace("~0", "~")], document, seen, out value);
+                TryScalar(document["components"]?["schemas"]?[JsonPointerToken.Decode(path.AsSpan(21))], document, seen, out value);
         if (schema.ContainsKey("oneOf") || schema.ContainsKey("anyOf") || schema.ContainsKey("allOf") || schema.ContainsKey("not")) return false;
         string? kind = schema["type"] is JsonArray types ? types.OfType<JsonValue>().Select(t => t.GetValue<string>()).FirstOrDefault(t => t != "null") : schema["type"]?.GetValue<string>();
         string? format = schema["format"]?.GetValue<string>().ToLowerInvariant();
@@ -212,7 +213,7 @@ public sealed class OpenApiRuntimeDiagnostics : IOpenApiRuntimeDiagnostics
         {
             string path = reference.GetValue<string>();
             if (path.StartsWith("#/components/schemas/") && seen.Add(path) &&
-                document["components"]?["schemas"]?[path[21..].Replace("~1", "/").Replace("~0", "~")] is JsonObject target)
+                document["components"]?["schemas"]?[JsonPointerToken.Decode(path.AsSpan(21))] is JsonObject target)
                 foreach (string name in Properties(target, document, seen)) yield return name;
         }
         if (schema["properties"] is JsonObject properties)
