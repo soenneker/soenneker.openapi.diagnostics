@@ -67,17 +67,39 @@ internal static class GeneratedRequestDiagnostics
             {
                 using var reader = new StreamReader(request.Content!, Encoding.UTF8, leaveOpen: true);
                 string text = await reader.ReadToEndAsync(cancellationToken);
-                var fields = text.Split('&').Select(part => part.Split('=', 2)).ToDictionary(p => Decode(p[0]), p => p.Length == 2 ? Decode(p[1]) : "");
+                Dictionary<string, string> fields = ParseForm(text);
                 foreach ((string key, JsonNode? value) in expectedForm)
                     if (!fields.TryGetValue(key, out string? actual) || actual != value!.GetValue<string>())
                         throw new InvalidOperationException(route + ": form field changed: " + key + "; body=" + text);
             }
             if (contract["queryContains"] is JsonArray expectedQuery)
+            {
+                string? decodedQuery = null;
                 foreach (JsonValue value in expectedQuery.OfType<JsonValue>())
-                    if (!Decode(request.URI.Query).Contains(value.GetValue<string>(), StringComparison.Ordinal))
+                    if (!(decodedQuery ??= Decode(request.URI.Query)).Contains(value.GetValue<string>(), StringComparison.Ordinal))
                         throw new InvalidOperationException(route + ": query changed: " + request.URI);
+            }
         }
         return contracts.Count;
+    }
+
+    private static Dictionary<string, string> ParseForm(string text)
+    {
+        ReadOnlySpan<char> form = text.AsSpan();
+        var fields = new Dictionary<string, string>(form.Count('&') + 1, StringComparer.Ordinal);
+        foreach (Range range in form.Split('&'))
+        {
+            ReadOnlySpan<char> field = form[range];
+            int separator = field.IndexOf('=');
+            if (separator < 0)
+                fields.Add(DecodeField(field), "");
+            else
+                fields.Add(DecodeField(field[..separator]), DecodeField(field[(separator + 1)..]));
+        }
+        return fields;
+
+        static string DecodeField(ReadOnlySpan<char> value) =>
+            value.Contains('+') ? Decode(value.ToString()) : Uri.UnescapeDataString(value);
     }
 
     private static string Decode(string text) => Uri.UnescapeDataString(text.Replace("+", " ", StringComparison.Ordinal));
