@@ -1,3 +1,6 @@
+using Soenneker.Utils.MemoryStream;
+using Soenneker.Utils.File.Abstract;
+using Microsoft.Extensions.Logging.Abstractions;
 using System;
 using Soenneker.OpenApi.Diagnostics.Abstract;
 using Soenneker.OpenApi.Diagnostics.Models;
@@ -12,9 +15,20 @@ namespace Soenneker.OpenApi.Diagnostics;
 
 public sealed class OpenApiGeneratedCodeDiagnostics : IOpenApiGeneratedCodeDiagnostics
 {
+    private readonly IFileUtil _fileUtil;
+
+    public OpenApiGeneratedCodeDiagnostics() : this(new Soenneker.Utils.File.FileUtil(NullLogger<Soenneker.Utils.File.FileUtil>.Instance, new MemoryStreamUtil()))
+    {
+    }
+
+    public OpenApiGeneratedCodeDiagnostics(IFileUtil fileUtil)
+    {
+        _fileUtil = fileUtil;
+    }
+
     public async Task<GeneratedCodeDiagnosticReport> Analyze(string specification, string directory, CancellationToken cancellationToken = default)
     {
-        JsonNode document = JsonNode.Parse(await File.ReadAllTextAsync(specification, cancellationToken))!;
+        JsonNode document = JsonNode.Parse(await _fileUtil.Read(specification, cancellationToken: cancellationToken))!;
         JsonObject schemas = document["components"]?["schemas"] as JsonObject ?? new();
         var operations = new Dictionary<(string Route, string Verb), JsonObject?>();
         if (document["paths"] is JsonObject paths)
@@ -39,7 +53,7 @@ public sealed class OpenApiGeneratedCodeDiagnostics : IOpenApiGeneratedCodeDiagn
         {
             cancellationToken.ThrowIfCancellationRequested();
             files++;
-            string source = await File.ReadAllTextAsync(path, cancellationToken);
+            string source = await _fileUtil.Read(path, cancellationToken: cancellationToken);
             SyntaxNode root = CSharpSyntaxTree.ParseText(source, options, cancellationToken: cancellationToken).GetRoot(cancellationToken);
             if (source.Contains("openapi-json-null-sentinel-value-", StringComparison.Ordinal) &&
                 root.DescendantNodes().OfType<EnumDeclarationSyntax>().Any(e => e.ToString().Contains("openapi-json-null-sentinel-value-", StringComparison.Ordinal)))

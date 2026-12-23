@@ -1,3 +1,6 @@
+using Soenneker.Utils.MemoryStream;
+using Microsoft.Extensions.Logging.Abstractions;
+using Soenneker.Utils.File.Abstract;
 using System;
 using System.IO;
 using System.Threading;
@@ -8,19 +11,21 @@ namespace Soenneker.OpenApi.Diagnostics.Tests;
 
 public sealed class GeneratedCodeDiagnosticsTests
 {
+    private static readonly IFileUtil _files = new Soenneker.Utils.File.FileUtil(NullLogger<Soenneker.Utils.File.FileUtil>.Instance, new MemoryStreamUtil());
+
     [Test]
     public async Task Reports_scalar_loss_nullable_enum_leaks_and_missing_typed_responses(CancellationToken cancellationToken)
     {
         string directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-        Directory.CreateDirectory(directory);
+        await _files.CreateDirectory(directory, cancellationToken: cancellationToken);
         try
         {
             string specification = Path.Combine(directory, "spec.json");
-            await File.WriteAllTextAsync(specification, """
+            await _files.Write(specification, """
                 {"components":{"schemas":{"Model":{"type":"object","properties":{"count":{"type":"integer"}}}}},
                  "paths":{"/items":{"get":{"responses":{"200":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Model"}}}}}}}}}
-                """, cancellationToken);
-            await File.WriteAllTextAsync(Path.Combine(directory, "Model.cs"), """
+                """, cancellationToken: cancellationToken);
+            await _files.Write(Path.Combine(directory, "Model.cs"), """
                 public enum Bad { /* openapi-json-null-sentinel-value-123 */ Null }
                 public class Model {
                     public object Count { get; set; }
@@ -32,7 +37,7 @@ public sealed class GeneratedCodeDiagnosticsTests
                     public ItemsRequestBuilder() : base("{+baseurl}/items") { }
                     public Task<Stream> GetAsync() => null;
                 }
-                """, cancellationToken);
+                """, cancellationToken: cancellationToken);
             var report = await new OpenApiGeneratedCodeDiagnostics().Analyze(specification, directory, cancellationToken);
             report.Passed.Should().BeFalse();
             report.Files.Should().Be(1);
